@@ -119,9 +119,14 @@ def _pdf_block(data: bytes) -> dict:
 
 
 async def _generate(*, system, content, max_tokens, schema=None, thinking_budget=None,
-                    attempt: int = 1, input_mode: Optional[str] = None, timeout: Optional[float] = None):
-    """messages.create, timed and logged to llm_calls. Exceptions re-raised unchanged."""
+                    attempt: int = 1, input_mode: Optional[str] = None, timeout: Optional[float] = None,
+                    cache_system: bool = False):
+    """messages.create, timed and logged to llm_calls. Exceptions re-raised unchanged.
+    cache_system marks the system prompt cacheable: every page of a job sends the
+    same blueprint prompt, so pages after the first read it from cache (10% price)."""
     model = settings.active_model
+    if cache_system:
+        system = [{"type": "text", "text": system, "cache_control": {"type": "ephemeral"}}]
     extra = _thinking_params(thinking_budget)
     output_config: dict = {}
     if schema is not None:
@@ -219,6 +224,17 @@ async def extract_with_blueprint(
     schema_key = json.dumps(schema, sort_keys=True)
     use_schema = schema_key not in _too_complex and _count_props(schema) <= _MAX_STRUCTURED_PROPS
 
+    def system_for(structured: bool) -> str:
+        # Without structured outputs the schema goes in the system prompt, not the
+        # page's message: it is the same for every page, so it is cached along with
+        # the blueprint prompt instead of being resent after each image. Compact
+        # separators drop the whitespace tokens.
+        if structured:
+            return prompt_text
+        return (prompt_text + "\n\nReturn ONLY a JSON object matching this JSON Schema "
+                "(null for missing values), on a single line with no indentation:\n"
+                + json.dumps(schema, separators=(",", ":")))
+
     while True:
         try:
             text = f"Filename (context only, do not use to guess fields): {filename}"
@@ -230,16 +246,12 @@ async def extract_with_blueprint(
             else:
                 doc = await asyncio.to_thread(_image_block, file_bytes, mime_type)
                 input_mode = "image_direct"
-            if not use_schema:
-                text += (
-                    "\nReturn ONLY a JSON object matching this JSON Schema (null for missing values):\n"
-                    + json.dumps(schema)
-                )
             content = [doc, {"type": "text", "text": text}]
 
             logger.info(f"[{filename}] Attempt {attempt + 1}/{settings.MAX_RETRIES} | mode={input_mode}")
             response = await _generate(
-                system=prompt_text, content=content, max_tokens=16384, schema=schema if use_schema else None,
+                system=system_for(use_schema), cache_system=True,
+                content=content, max_tokens=16384, schema=schema if use_schema else None,
                 timeout=_STRUCTURED_TIMEOUT_S if use_schema else None,
                 thinking_budget=thinking_budget, attempt=attempt + 1, input_mode=input_mode,
             )
