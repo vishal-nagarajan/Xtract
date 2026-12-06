@@ -43,23 +43,46 @@ def _async_url(url: str) -> str:
 # own backend PostgreSQL connections, so there is no wasted DB work. The overhead is
 # one TCP+SSL handshake per request (~100-200ms Render→Mumbai), which is far better
 # than 2-minute hangs from stale persistent pool connections.
-async_engine = create_async_engine(
-    _async_url(settings.DATABASE_URL),
-    echo=False,
-    poolclass=NullPool,
-    connect_args={
-        "ssl": "require",
-        "timeout": 10,
-        "command_timeout": 10,
-        # PgBouncer transaction mode does not support prepared statements.
-        "prepared_statement_cache_size": 0,
-        "statement_cache_size": 0,
-        # SQLAlchemy's asyncpg dialect prepares statements with sequential names
-        # (__asyncpg_stmt_N__), which collide across PgBouncer-shared backend
-        # connections. Unique names avoid DuplicatePreparedStatementError.
-        "prepared_statement_name_func": lambda: f"__asyncpg_{uuid.uuid4()}__",
-    },
-)
+IS_SQLITE = settings.DATABASE_URL.startswith("sqlite")
+
+if IS_SQLITE:
+    # Local single-user mode (e.g. DATABASE_URL=sqlite+aiosqlite:///./xtract_local.db).
+    from sqlalchemy import event
+    from sqlalchemy.dialects.postgresql import JSONB as _JSONB
+    from sqlalchemy.ext.compiler import compiles
+
+    @compiles(_JSONB, "sqlite")
+    def _jsonb_as_sqlite_json(element, compiler, **kw):
+        return "JSON"
+
+    async_engine = create_async_engine(
+        settings.DATABASE_URL, echo=False, connect_args={"timeout": 30},
+    )
+
+    @event.listens_for(async_engine.sync_engine, "connect")
+    def _sqlite_pragmas(dbapi_conn, _record):
+        cur = dbapi_conn.cursor()
+        cur.execute("PRAGMA foreign_keys=ON")
+        cur.execute("PRAGMA journal_mode=WAL")
+        cur.close()
+else:
+    async_engine = create_async_engine(
+        _async_url(settings.DATABASE_URL),
+        echo=False,
+        poolclass=NullPool,
+        connect_args={
+            "ssl": "require",
+            "timeout": 10,
+            "command_timeout": 10,
+            # PgBouncer transaction mode does not support prepared statements.
+            "prepared_statement_cache_size": 0,
+            "statement_cache_size": 0,
+            # SQLAlchemy's asyncpg dialect prepares statements with sequential names
+            # (__asyncpg_stmt_N__), which collide across PgBouncer-shared backend
+            # connections. Unique names avoid DuplicatePreparedStatementError.
+            "prepared_statement_name_func": lambda: f"__asyncpg_{uuid.uuid4()}__",
+        },
+    )
 
 # Exceptions that indicate a transient connection failure worth retrying.
 # With NullPool each request gets a fresh connection, so these are rare
@@ -322,6 +345,11 @@ async def _migrate_thinking(conn) -> None:
 
 async def init_db(retries: int = 5, backoff: float = 2.0):
     """Create all tables, then run idempotent column migration for pre-existing deployments."""
+    if IS_SQLITE:
+        # Fresh local schema; the ALTER TABLE migrations below are Postgres-only.
+        async with async_engine.begin() as conn:
+            await conn.run_sync(Base.metadata.create_all)
+        return
     for attempt in range(retries):
         try:
             async with async_engine.begin() as conn:

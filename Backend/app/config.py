@@ -10,6 +10,14 @@ class Settings(BaseSettings):
     ANTHROPIC_API_KEY: Optional[str] = None
     CLAUDE_MODEL: str = "claude-haiku-5-5"
 
+    # Local model (AI_PROVIDER=local): any OpenAI-compatible server, e.g. llama.cpp llama-server
+    LOCAL_LLM_URL: str = "http://127.0.0.1:8080/v1"
+    LOCAL_MODEL: str = "qwen3.6-35b-a3b"
+    LOCAL_PDF_DPI: int = 150            # page render resolution sent to the vision encoder
+    LOCAL_PDF_TEXT_LAYER: bool = True   # also send a digital PDF's embedded text
+    LOCAL_COMPACT_JSON: bool = True     # whitespace-free grammar (faster; no blank-space loops)
+    LOCAL_AUTO_ORIENT: bool = True      # detect + fix sideways/upside-down photos and scans
+
     # Gemini (kept as an alternative provider)
     GEMINI_API_KEY: Optional[str] = None
     GEMINI_MODEL: str = "gemini-2.5-flash"
@@ -25,6 +33,7 @@ class Settings(BaseSettings):
     # Supabase Storage
     SUPABASE_URL: str           # https://xxxx.supabase.co  (Project Settings → API → Project URL)
     SUPABASE_SERVICE_KEY: str   # Project Settings → API → service_role
+    LOCAL_STORAGE_DIR: Optional[str] = None  # set → Excel files stored on local disk instead of Supabase
 
     # Batch processing
     BATCH_SIZE: int = 10
@@ -79,7 +88,10 @@ class Settings(BaseSettings):
 
     @property
     def active_model(self) -> str:
-        return self.CLAUDE_MODEL if self.AI_PROVIDER.lower() == "claude" else self.GEMINI_MODEL
+        provider = self.AI_PROVIDER.lower()
+        if provider == "local":
+            return self.LOCAL_MODEL
+        return self.CLAUDE_MODEL if provider == "claude" else self.GEMINI_MODEL
 
     @property
     def max_file_size_bytes(self) -> int:
@@ -102,4 +114,6 @@ GEMINI_THINKING_LIMITS: Dict[str, Optional[Dict[str, int]]] = {
     "gemini-2.0-flash": None,
     # Claude Haiku 5.5: adaptive thinking (-1) on; "off" (0) = thinking disabled
     "claude-haiku-5-5": {"off": 0, "default": -1},
+    # Local Qwen3.6: thinking via chat template (enable_thinking); "off" = no reasoning block
+    "qwen3.6": {"off": 0, "default": -1},
 }
