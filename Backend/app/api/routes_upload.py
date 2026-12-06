@@ -11,7 +11,9 @@ from app.core.batch_processor import run_batch_processor
 from app.core.job_store import job_store
 from app.core.thinking import resolve_thinking_budget
 from app.core.auth import get_current_user
-from app.database import AsyncSessionLocal, BlueprintORM, JobORM, ProjectORM, UserORM
+from sqlalchemy import func, select
+
+from app.database import AsyncSessionLocal, BlueprintFieldORM, BlueprintORM, JobORM, ProjectORM, UserORM
 from app.models.job import JobCreateResponse
 
 logger = logging.getLogger(__name__)
@@ -94,6 +96,16 @@ async def upload_files(
         blueprint = await session.get(BlueprintORM, uuid.UUID(blueprint_id))
         if not blueprint or blueprint.project_id != project.id:
             raise HTTPException(status_code=404, detail="Blueprint not found")
+        n_fields = await session.scalar(
+            select(func.count()).select_from(BlueprintFieldORM).where(
+                BlueprintFieldORM.blueprint_id == blueprint.id,
+                BlueprintFieldORM.field_key != "confidence_score",
+            )
+        )
+        if not n_fields:
+            # Otherwise the job runs, spends a model call per page, and every
+            # result is just {"confidence_score": …}.
+            raise HTTPException(status_code=400, detail="Blueprint has no fields. Add at least one field before extracting.")
 
     for f in files:
         _validate_extension(f)

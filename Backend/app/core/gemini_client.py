@@ -11,7 +11,7 @@ import httpx
 import pydantic
 from google import genai
 from google.genai import types
-from pydantic import create_model
+from pydantic import ConfigDict, create_model
 
 from app.config import settings
 from app.core.observability import record_llm_call
@@ -75,7 +75,48 @@ def build_extraction_model(blueprint_id: str, fields: list) -> type:
     # Always appended, never user-defined — confidence_score is a standard
     # column regardless of what fields a blueprint declares.
     model_fields["confidence_score"] = (float, 0.0)
-    return create_model(f"Extraction_{_pascal(blueprint_id)}", **model_fields)
+    return create_model(
+        f"Extraction_{_pascal(blueprint_id)}",
+        __config__=ConfigDict(json_schema_extra=_require_confidence),
+        **model_fields,
+    )
+
+
+def _require_confidence(schema: dict) -> None:
+    """Mark confidence_score required in the JSON schema sent to the model.
+    It keeps its 0.0 default for validation, but with the default visible as
+    optional, schema-constrained output may omit it and every page reports
+    0.0. Required in the schema, the model always states it."""
+    required = schema.setdefault("required", [])
+    if "confidence_score" not in required:
+        required.append("confidence_score")
+
+
+def apply_exif_orientation(data: bytes, mime_type: str) -> tuple[bytes, str]:
+    """Phone cameras often save portrait shots as landscape pixels plus an
+    EXIF 'rotate' flag. Models read the raw pixels, so the page arrives
+    sideways and text is misread. Bake the rotation into the pixels; images
+    without the flag are returned untouched (no re-encode)."""
+    if mime_type not in ("image/jpeg", "image/png", "image/heic"):
+        return data, mime_type
+    try:
+        import io
+        from PIL import Image, ImageOps
+        if mime_type == "image/heic":
+            try:
+                import pillow_heif
+                pillow_heif.register_heif_opener()
+            except ImportError:
+                return data, mime_type
+        im = Image.open(io.BytesIO(data))
+        if im.getexif().get(0x0112, 1) in (1, None):  # 0x0112 = Orientation; 1 = upright
+            return data, mime_type
+        buf = io.BytesIO()
+        ImageOps.exif_transpose(im).convert("RGB").save(buf, "JPEG", quality=95)
+        return buf.getvalue(), "image/jpeg"
+    except Exception as e:  # never fail an extraction over this
+        logger.warning(f"EXIF orientation skipped: {e}")
+        return data, mime_type
 
 
 def build_extraction_prompt(project, blueprint, fields: list) -> str:
@@ -434,7 +475,8 @@ async def extract_with_blueprint(
                     ]
                     input_mode = "image_fallback"
             else:
-                contents = [types.Part.from_bytes(data=file_bytes, mime_type=mime_type), prompt]
+                img_bytes, img_mime = await asyncio.to_thread(apply_exif_orientation, file_bytes, mime_type)
+                contents = [types.Part.from_bytes(data=img_bytes, mime_type=img_mime), prompt]
                 input_mode = "image_direct"
 
             logger.info(

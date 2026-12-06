@@ -22,6 +22,7 @@ from app.core.gemini_client import (  # noqa: F401  (re-exported via ai_client)
     _pdf_to_page_images,
     _strip_fences,
     _strip_schema_keys,
+    apply_exif_orientation,
     build_extraction_model,
     build_extraction_prompt,
     get_mime_type,
@@ -102,6 +103,7 @@ def _thinking_params(thinking_budget: Optional[int]) -> dict:
 
 
 def _image_block(data: bytes, mime_type: str) -> dict:
+    data, mime_type = apply_exif_orientation(data, mime_type)
     if mime_type == "image/heic":  # not supported by Claude — convert to JPEG
         from PIL import Image
         buf = io.BytesIO()

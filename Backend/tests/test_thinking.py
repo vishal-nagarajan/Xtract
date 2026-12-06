@@ -11,7 +11,7 @@ import app.core.batch_processor as batch_processor
 from app.config import settings
 from app.core.job_store import job_store
 from app.core.thinking import resolve_thinking_budget, thinking_label
-from app.database import BlueprintORM, JobORM, LLMCallORM, ProjectORM, _migrate_thinking
+from app.database import BlueprintFieldORM, BlueprintORM, JobORM, LLMCallORM, ProjectORM, _migrate_thinking
 
 _JPEG_BYTES = b"\xff\xd8\xff" + b"0" * 32
 
@@ -93,6 +93,7 @@ async def thinking_blueprint(patch_db, fake_user):
     async with patch_db() as session:
         session.add(ProjectORM(id=project_id, user_id=fake_user.id, name="P"))
         session.add(BlueprintORM(id=bp_id, project_id=project_id, name="B", thinking=True))
+        session.add(BlueprintFieldORM(blueprint_id=bp_id, field_key="total", display_label="Total", field_type="currency"))
         await session.commit()
     return project_id, bp_id
 

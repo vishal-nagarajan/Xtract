@@ -260,6 +260,8 @@ async def test_blueprint(
             raise HTTPException(400, f"Invalid fields payload: {e}")
     else:
         field_objs = saved_fields
+    if not [f for f in field_objs if getattr(f, "field_key", None) != "confidence_score"]:
+        raise HTTPException(400, "Blueprint has no fields. Add at least one field before testing.")
 
     model_cls = build_extraction_model(str(blueprint.id), field_objs)
     prompt_text = build_extraction_prompt(project, blueprint, field_objs)
